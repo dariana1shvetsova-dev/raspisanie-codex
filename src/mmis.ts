@@ -2,6 +2,7 @@ import { Capacitor, CapacitorHttp, type HttpResponse } from '@capacitor/core'
 import type { Lesson } from './types'
 
 const BASE = 'https://dec.mgutm.ru'
+const GROUP_ID = '33602'
 const headers = { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36' }
 const http = async (url: string, options: { method?: 'GET' | 'POST'; headers?: Record<string, string>; data?: string } = {}): Promise<HttpResponse> => {
   if (Capacitor.isNativePlatform()) return CapacitorHttp.request({ url, method: options.method ?? 'GET', headers: { ...headers, ...options.headers }, data: options.data, connectTimeout: 20000, readTimeout: 30000 })
@@ -35,13 +36,33 @@ const parse = (body: unknown): Lesson[] => {
 
 export async function fetchSchedule(start: Date): Promise<Lesson[]> {
   const date = `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,'0')}-${String(start.getDate()).padStart(2,'0')}`
-  const response = await http(`${BASE}/api/Rasp?idGroup=33602&sdate=${date}`)
-  if (response.status >= 200 && response.status < 300) { try { const lessons = parse(response.data); if (lessons.length) return lessons } catch { /* use page fallback */ } }
-  const fallback = await http(`${BASE}/Rasp/Rasp.aspx?group=33602`)
-  const html = String(fallback.data)
-  const embedded = html.match(/(?:rasp|schedule|lessons)\s*[:=]\s*(\[[\s\S]*?\])\s*[,;]/i)?.[1]
-  if (embedded) { try { return parse(embedded) } catch { /* offer text import */ } }
-  return []
+  const endpoints = [
+    `${BASE}/api/Rasp?idGroup=${GROUP_ID}&sdate=${date}`,
+    `${BASE}/api/Rasp?idGroup=${GROUP_ID}`,
+    `${BASE}/Rasp/Rasp.aspx?group=${GROUP_ID}`,
+  ]
+  const errors: string[] = []
+  const results: Lesson[] = []
+  for (const url of endpoints) {
+    let response: HttpResponse
+    try { response = await http(url) }
+    catch (error) { errors.push(`${url}: ${error instanceof Error ? error.message : String(error)}`); continue }
+    if (response.status < 200 || response.status >= 300) { errors.push(`${url}: HTTP ${response.status}`); continue }
+    try {
+      let lessons: Lesson[]
+      if (url.includes('/api/')) lessons = parse(response.data)
+      else {
+        const html = String(response.data)
+        const embedded = html.match(/(?:rasp|schedule|lessons)\s*[:=]\s*(\[[\s\S]*?\])\s*[,;]/i)?.[1]
+        lessons = embedded ? parse(embedded) : []
+      }
+      results.push(...lessons)
+    } catch (error) { errors.push(`${url}: ${error instanceof Error ? error.message : String(error)}`) }
+  }
+  const unique = results.filter((lesson, index, all) => all.findIndex(x => x.date === lesson.date && x.start === lesson.start && x.subject === lesson.subject) === index)
+  if (unique.length) return unique
+  if (errors.length) throw new Error(`API returned 0 lessons. ${errors.join(' · ')}`)
+  throw new Error('API returned 0 lessons (regular, exam/session, and fallback HTML responses were empty).')
 }
 
 export function parseScheduleText(raw: string): Lesson[] {
