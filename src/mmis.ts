@@ -2,73 +2,95 @@ import { Capacitor, CapacitorHttp, type HttpResponse } from '@capacitor/core'
 import type { Lesson } from './types'
 
 const BASE = 'https://dec.mgutm.ru'
-const GROUP_ID = '33602'
-const headers = {
-  Accept: 'application/json, text/html, */*',
-  'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
-  Referer: `${BASE}/Rasp/Rasp.aspx?group=${GROUP_ID}`,
-}
-const http = async (url: string, options: { method?: 'GET' | 'POST'; headers?: Record<string, string>; data?: string } = {}): Promise<HttpResponse> => {
-  if (Capacitor.isNativePlatform()) return CapacitorHttp.request({ url, method: options.method ?? 'GET', headers: { ...headers, ...options.headers, Referer: headers.Referer }, data: options.data, connectTimeout: 20000, readTimeout: 30000 })
-  const response = await fetch(url, { method: options.method, headers: options.headers, body: options.data, credentials: 'include' })
-  return { data: await response.text(), status: response.status, headers: Object.fromEntries(response.headers.entries()), url: response.url } as HttpResponse
+const FALLBACK_GROUP = '33602'
+const TOKEN_KEY = 'mgutm-jwt-access-token'
+const baseHeaders = { Accept: 'application/json' }
+let credentials: { login: string; password: string } | undefined
+
+const request = async (url: string, options: { method?: 'GET' | 'POST'; headers?: Record<string, string>; data?: unknown } = {}): Promise<HttpResponse> => {
+  const headers = { ...baseHeaders, ...options.headers }
+  if (Capacitor.isNativePlatform()) return CapacitorHttp.request({ url, method: options.method ?? 'GET', headers, data: options.data, connectTimeout: 20000, readTimeout: 30000 })
+  const response = await fetch(url, { method: options.method, headers, body: options.data == null ? undefined : JSON.stringify(options.data), credentials: 'include' })
+  const contentType = response.headers.get('content-type') ?? ''
+  return { data: contentType.includes('json') ? await response.json() : await response.text(), status: response.status, headers: Object.fromEntries(response.headers.entries()), url: response.url } as HttpResponse
 }
 
-export async function loginMmis(login: string, password: string): Promise<void> {
-  const response = await http(`${BASE}/Rasp/Default.aspx`)
-  const html = String(response.data)
-  const field = (name: string) => {
-    const input = html.match(new RegExp(`<input\\b[^>]*\\bname=["']${name}["'][^>]*>`, 'i'))?.[0] ?? ''
-    return input.match(/\bvalue=["']([^"']*)/i)?.[1] ?? ''
+function tokenFrom(res: HttpResponse): string {
+  const body = (typeof res.data === 'string' ? (() => { try { return JSON.parse(res.data) } catch { return {} } })() : res.data) as Record<string, unknown> | undefined
+  const data = body?.data as Record<string, unknown> | undefined
+  const header = res.headers?.Authorization ?? res.headers?.authorization
+  return String(data?.accessToken ?? body?.accessToken ?? body?.token ?? header ?? '').replace(/^Bearer\s+/i, '')
+}
+
+async function authenticate(login: string, password: string): Promise<void> {
+  credentials = { login, password }
+  const payloads = [{ userName: login, password, login }, { login, password }]
+  let lastStatus = 0
+  for (const data of payloads) {
+    const res = await request(`${BASE}/api/tokenauth`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, data })
+    lastStatus = res.status
+    const token = tokenFrom(res)
+    if (res.status >= 200 && res.status < 300 && token) { localStorage.setItem(TOKEN_KEY, token); return }
   }
-  const form = new URLSearchParams({ __VIEWSTATE: field('__VIEWSTATE'), __VIEWSTATEGENERATOR: field('__VIEWSTATEGENERATOR'), __EVENTVALIDATION: field('__EVENTVALIDATION'), txtLogin: login, txtPassword: password, LoginButton: 'Войти' })
-  const result = await http(`${BASE}/Rasp/Default.aspx`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: `${BASE}/Rasp/Default.aspx` }, data: form.toString() })
-  if (result.status >= 400 || /txtPassword|неверн|ошибка авторизации/i.test(String(result.data))) throw new Error('Не удалось войти. Проверьте логин и пароль.')
+  localStorage.removeItem(TOKEN_KEY)
+  throw new Error(lastStatus >= 400 ? `Не удалось войти. HTTP ${lastStatus}` : 'Не удалось получить токен. Проверьте логин и пароль.')
+}
+
+export async function loginMmis(login: string, password: string): Promise<void> { await authenticate(login, password) }
+
+async function authorized(url: string): Promise<HttpResponse> {
+  let token = localStorage.getItem(TOKEN_KEY)
+  if (!token && credentials) { await authenticate(credentials.login, credentials.password); token = localStorage.getItem(TOKEN_KEY) }
+  if (!token) throw new Error('Войдите в личный кабинет для синхронизации расписания.')
+  let res = await request(url, { headers: { Authorization: `Bearer ${token}` } })
+  if (res.status === 401 && credentials) {
+    await authenticate(credentials.login, credentials.password)
+    token = localStorage.getItem(TOKEN_KEY)!
+    res = await request(url, { headers: { Authorization: `Bearer ${token}` } })
+  }
+  return res
 }
 
 const val = (o: Record<string, unknown>, ...keys: string[]) => { for (const key of keys) if (o[key] != null) return String(o[key]); return '' }
-const day = (s: string) => { const d = new Date(s); return Number.isNaN(d.getTime()) ? s.slice(0, 10) : `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` }
+const day = (s: string) => { const m = s.match(/(\d{4})[-./](\d{1,2})[-./](\d{1,2})/); if (m) return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`; const d = new Date(s); return Number.isNaN(d.getTime()) ? s.slice(0, 10) : `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` }
+const unwrap = (body: unknown): unknown => { let value = body; if (typeof value === 'string') { try { value = JSON.parse(value) } catch { return [] } } if (value && typeof value === 'object' && !Array.isArray(value)) { const o = value as Record<string, unknown>; return o.data ?? o.items ?? o.result ?? value } return value }
 const parse = (body: unknown): Lesson[] => {
-  const root = typeof body === 'string' ? JSON.parse(body) : body
+  const root = unwrap(body)
   const list = Array.isArray(root) ? root : Object.values((root ?? {}) as Record<string, unknown>).find(Array.isArray) as unknown[] | undefined
   if (!list) return []
   return list.map((item, index) => {
     const o = item as Record<string, unknown>, group = val(o, 'подгруппа', 'п/г', 'subgroup', 'Subgroup', 'groupName')
-    return { id: `mmis-${val(o,'дата','date','Date')}-${val(o,'номерЗанятия','pair','Pair')}-${index}`, date: day(val(o,'дата','date','Date')), start: val(o,'начало','start','Start'), end: val(o,'конец','end','End'), pair: Number(val(o,'номерЗанятия','pair','Pair')) || 1, subject: val(o,'дисциплина','subject','Subject'), teacher: val(o,'преподаватель','teacher','Teacher'), room: val(o,'аудитория','room','Room'), kind: val(o,'типЗанятия','видЗанятия','type','Type'), note: '', group }
-  }).filter(x => x.subject && !/п\s*\/\s*г\s*2|подгрупп[аы]?\s*2/i.test(`${x.group} ${x.subject}`))
+    const room = val(o, 'аудитория', 'room', 'Room')
+    return { id: `mmis-${val(o,'дата','date','Date')}-${val(o,'номерЗанятия','pair','Pair')}-${index}`, date: day(val(o,'дата','date','Date')), start: val(o,'начало','start','Start'), end: val(o,'конец','end','End'), pair: Number(val(o,'номерЗанятия','pair','Pair')) || 1, subject: val(o,'дисциплина','subject','Subject'), teacher: val(o,'преподаватель','teacher','Teacher'), room, kind: /dist/i.test(room) ? 'DIST' : val(o,'типЗанятия','видЗанятия','type','Type'), note: '', group }
+  }).filter(x => x.subject && !/п\s*\/\s*г\s*2|п\s*\/\s*г2|подгрупп[аы]?\s*2/i.test(`${x.group} ${x.subject}`))
+}
+
+function strings(value: unknown): string[] {
+  const root = unwrap(value)
+  if (!Array.isArray(root)) return []
+  return root.map(x => typeof x === 'string' ? x : val(x as Record<string, unknown>, 'дата', 'date', 'sdate', 'Date')).filter(Boolean).map(day)
 }
 
 export async function fetchSchedule(start: Date): Promise<Lesson[]> {
-  const date = `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,'0')}-${String(start.getDate()).padStart(2,'0')}`
-  const endpoints = [
-    `${BASE}/api/Rasp?idGroup=${GROUP_ID}&sdate=${date}`,
-    `${BASE}/Rasp/Rasp.aspx?group=${GROUP_ID}&sdate=${date}`,
-  ]
-  const errors: string[] = []
-  const results: Lesson[] = []
-  let lastResponse: HttpResponse | undefined
-  for (const url of endpoints) {
-    let response: HttpResponse
-    try { response = await http(url) }
-    catch (error) { errors.push(`${url}: ${error instanceof Error ? error.message : String(error)}`); continue }
-    lastResponse = response
-    if (response.status < 200 || response.status >= 300) { errors.push(`${url}: HTTP ${response.status}`); continue }
-    try {
-      let lessons: Lesson[]
-      if (url.includes('/api/')) lessons = parse(response.data)
-      else {
-        const html = String(response.data)
-        const embedded = html.match(/(?:rasp|schedule|lessons)\s*[:=]\s*(\[[\s\S]*?\])\s*[,;]/i)?.[1]
-        lessons = embedded ? parse(embedded) : []
-      }
-      results.push(...lessons)
-    } catch (error) { errors.push(`${url}: ${error instanceof Error ? error.message : String(error)}`) }
+  const userRes = await authorized(`${BASE}/api/CurrentUserRasp`)
+  let group = FALLBACK_GROUP
+  if (userRes.status >= 200 && userRes.status < 300) {
+    const root = unwrap(userRes.data) as Record<string, unknown>
+    const user = (root?.user ?? root?.currentUser ?? root) as Record<string, unknown>
+    group = val(user, 'idGroup', 'IdGroup', 'groupId') || group
   }
-  const unique = results.filter((lesson, index, all) => all.findIndex(x => x.date === lesson.date && x.start === lesson.start && x.subject === lesson.subject) === index)
-  if (unique.length) return unique
-  if (lastResponse) throw new Error(`API returned 0 lessons. Status ${lastResponse.status}: ${String(lastResponse.data).slice(0, 120)}`)
-  if (errors.length) throw new Error(`API returned 0 lessons. ${errors.join(' · ')}`)
-  throw new Error('API returned 0 lessons (regular, exam/session, and fallback HTML responses were empty).')
+  const date = `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,'0')}-${String(start.getDate()).padStart(2,'0')}`
+  const datesRes = await authorized(`${BASE}/api/GetRaspDates?idGroup=${encodeURIComponent(group)}`)
+  const available = datesRes.status >= 200 && datesRes.status < 300 ? strings(datesRes.data) : []
+  const candidates = available.filter(d => d >= date).slice(0, 2)
+  const selected = [date, ...candidates].filter((d, i, all) => all.indexOf(d) === i)
+  const results: Lesson[] = []
+  for (const sdate of selected) {
+    const res = await authorized(`${BASE}/api/Rasp?idGroup=${encodeURIComponent(group)}&sdate=${encodeURIComponent(sdate)}`)
+    if (res.status < 200 || res.status >= 300) throw new Error(`Ошибка загрузки расписания: HTTP ${res.status}`)
+    results.push(...parse(res.data))
+  }
+  return results.filter((lesson, index, all) => all.findIndex(x => x.date === lesson.date && x.start === lesson.start && x.subject === lesson.subject) === index)
 }
 
 export function parseScheduleText(raw: string): Lesson[] {
