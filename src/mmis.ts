@@ -3,9 +3,13 @@ import type { Lesson } from './types'
 
 const BASE = 'https://dec.mgutm.ru'
 const GROUP_ID = '33602'
-const headers = { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36' }
+const headers = {
+  Accept: 'application/json, text/html, */*',
+  'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+  Referer: `${BASE}/Rasp/Rasp.aspx?group=${GROUP_ID}`,
+}
 const http = async (url: string, options: { method?: 'GET' | 'POST'; headers?: Record<string, string>; data?: string } = {}): Promise<HttpResponse> => {
-  if (Capacitor.isNativePlatform()) return CapacitorHttp.request({ url, method: options.method ?? 'GET', headers: { ...headers, ...options.headers }, data: options.data, connectTimeout: 20000, readTimeout: 30000 })
+  if (Capacitor.isNativePlatform()) return CapacitorHttp.request({ url, method: options.method ?? 'GET', headers: { ...headers, ...options.headers, Referer: headers.Referer }, data: options.data, connectTimeout: 20000, readTimeout: 30000 })
   const response = await fetch(url, { method: options.method, headers: options.headers, body: options.data, credentials: 'include' })
   return { data: await response.text(), status: response.status, headers: Object.fromEntries(response.headers.entries()), url: response.url } as HttpResponse
 }
@@ -38,15 +42,16 @@ export async function fetchSchedule(start: Date): Promise<Lesson[]> {
   const date = `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,'0')}-${String(start.getDate()).padStart(2,'0')}`
   const endpoints = [
     `${BASE}/api/Rasp?idGroup=${GROUP_ID}&sdate=${date}`,
-    `${BASE}/api/Rasp?idGroup=${GROUP_ID}`,
-    `${BASE}/Rasp/Rasp.aspx?group=${GROUP_ID}`,
+    `${BASE}/Rasp/Rasp.aspx?group=${GROUP_ID}&sdate=${date}`,
   ]
   const errors: string[] = []
   const results: Lesson[] = []
+  let lastResponse: HttpResponse | undefined
   for (const url of endpoints) {
     let response: HttpResponse
     try { response = await http(url) }
     catch (error) { errors.push(`${url}: ${error instanceof Error ? error.message : String(error)}`); continue }
+    lastResponse = response
     if (response.status < 200 || response.status >= 300) { errors.push(`${url}: HTTP ${response.status}`); continue }
     try {
       let lessons: Lesson[]
@@ -61,6 +66,7 @@ export async function fetchSchedule(start: Date): Promise<Lesson[]> {
   }
   const unique = results.filter((lesson, index, all) => all.findIndex(x => x.date === lesson.date && x.start === lesson.start && x.subject === lesson.subject) === index)
   if (unique.length) return unique
+  if (lastResponse) throw new Error(`API returned 0 lessons. Status ${lastResponse.status}: ${String(lastResponse.data).slice(0, 120)}`)
   if (errors.length) throw new Error(`API returned 0 lessons. ${errors.join(' · ')}`)
   throw new Error('API returned 0 lessons (regular, exam/session, and fallback HTML responses were empty).')
 }

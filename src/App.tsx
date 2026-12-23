@@ -52,8 +52,8 @@ export default function App() {
     try {
       const saved=load()
       if (saved.credentials.login) await loginMmis(saved.credentials.login, saved.credentials.password)
-      const current = requestedDate ? weekStart(new Date(`${requestedDate}T12:00:00`)) : weekStart(new Date())
-      const incoming = requestedDate ? await fetchSchedule(new Date(`${requestedDate}T12:00:00`)) : [...await fetchSchedule(current), ...await fetchSchedule((()=>{const n=new Date(current);n.setDate(n.getDate()+7);return n})())]
+      const current = weekStart(new Date(`${requestedDate ?? iso(week)}T12:00:00`))
+      const incoming = await fetchSchedule(current)
       setData(prev=>{
         const merged=[...prev.lessons]
         for(const lesson of incoming){const i=merged.findIndex(x=>x.id===lesson.id || (x.date===lesson.date&&x.start===lesson.start&&x.subject===lesson.subject)); if(i<0) merged.push({...lesson, id:lesson.id || uid()}); else merged[i]={...lesson,id:merged[i].id,note:merged[i].note}}
@@ -75,7 +75,7 @@ export default function App() {
     } catch(e) { notify(e instanceof Error?e.message:'Ошибка синхронизации') } finally { setSyncing(false) }
   }
   useEffect(()=>{if(ready) void sync()},[ready])
-  function changeWeek(direction:number) { const d=new Date(week);d.setDate(d.getDate()+direction*7);setWeek(d);setSelected(iso(d)) }
+  function changeWeek(direction:number) { const d=new Date(week);d.setDate(d.getDate()+direction*7);setWeek(d);setSelected(iso(d));void sync(iso(d)) }
   function addHomework() {
     const lesson=data.lessons.find(x=>x.id===target)
     const chosenSubject=lesson?.subject||subject.trim()
