@@ -12,7 +12,10 @@ const http = async (url: string, options: { method?: 'GET' | 'POST'; headers?: R
 export async function loginMmis(login: string, password: string): Promise<void> {
   const response = await http(`${BASE}/Rasp/Default.aspx`)
   const html = String(response.data)
-  const field = (name: string) => html.match(new RegExp(`<input[^>]+name=["']${name}["'][^>]+value=["']([^"']*)`, 'i'))?.[1] ?? ''
+  const field = (name: string) => {
+    const input = html.match(new RegExp(`<input\\b[^>]*\\bname=["']${name}["'][^>]*>`, 'i'))?.[0] ?? ''
+    return input.match(/\bvalue=["']([^"']*)/i)?.[1] ?? ''
+  }
   const form = new URLSearchParams({ __VIEWSTATE: field('__VIEWSTATE'), __VIEWSTATEGENERATOR: field('__VIEWSTATEGENERATOR'), __EVENTVALIDATION: field('__EVENTVALIDATION'), txtLogin: login, txtPassword: password, LoginButton: 'Войти' })
   const result = await http(`${BASE}/Rasp/Default.aspx`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: `${BASE}/Rasp/Default.aspx` }, data: form.toString() })
   if (result.status >= 400 || /txtPassword|неверн|ошибка авторизации/i.test(String(result.data))) throw new Error('Не удалось войти. Проверьте логин и пароль.')
@@ -33,7 +36,7 @@ const parse = (body: unknown): Lesson[] => {
 export async function fetchSchedule(start: Date): Promise<Lesson[]> {
   const date = `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,'0')}-${String(start.getDate()).padStart(2,'0')}`
   const response = await http(`${BASE}/api/Rasp?idGroup=33602&sdate=${date}`)
-  if (response.status >= 200 && response.status < 300) { try { return parse(response.data) } catch { /* use page fallback */ } }
+  if (response.status >= 200 && response.status < 300) { try { const lessons = parse(response.data); if (lessons.length) return lessons } catch { /* use page fallback */ } }
   const fallback = await http(`${BASE}/Rasp/Rasp.aspx?group=33602`)
   const html = String(fallback.data)
   const embedded = html.match(/(?:rasp|schedule|lessons)\s*[:=]\s*(\[[\s\S]*?\])\s*[,;]/i)?.[1]
