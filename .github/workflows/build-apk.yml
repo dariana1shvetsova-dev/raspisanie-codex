@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -36,15 +38,28 @@ jobs:
           npx cap sync android
 
       - name: Build Debug APK
+        env:
+          VERSION: ${{ github.run_number }}
         run: |
           mkdir -p ~/.android
-          keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -startdate "2025/01/01 00:00:00" -dname "CN=Android Debug,O=Android,C=US"
+          sed -i "s/versionCode 1/versionCode $VERSION/g" android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"1.0.$VERSION\"/g" android/app/build.gradle
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
+          cd ..
+          echo "{\"version\": $VERSION, \"url\": \"https://github.com/$GITHUB_REPOSITORY/releases/download/latest/app-debug.apk\"}" > version.json
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Publish latest release
+        uses: softprops/action-gh-release@v2
         with:
-          name: raspisanie-app
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          tag_name: latest
+          name: Latest Android build
+          prerelease: true
+          make_latest: false
+          files: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            version.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
