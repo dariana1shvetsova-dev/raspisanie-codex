@@ -38,6 +38,30 @@ async function authenticate(login: string, password: string): Promise<void> {
 
 export async function loginMmis(login: string, password: string): Promise<void> { await authenticate(login, password) }
 
+export type RaspEntity = { id: string; name: string; subtitle: string }
+export async function fetchRaspEntities(type: 'group'|'teacher'|'room', year: string): Promise<RaspEntity[]> {
+  const endpoint = type === 'group' ? 'raspGrouplist' : type === 'teacher' ? 'raspTeacherlist' : 'raspAudlist'
+  const res = await authorized(`${BASE}/api/${endpoint}?year=${encodeURIComponent(year)}`)
+  if (res.status < 200 || res.status >= 300) throw new Error(`Ошибка загрузки списка: HTTP ${res.status}`)
+  const root = unwrap(res.data), list = Array.isArray(root) ? root : Object.values((root ?? {}) as Record<string, unknown>).find(Array.isArray) as unknown[] | undefined
+  return (list ?? []).map((item, index) => {
+    if (typeof item === 'string' || typeof item === 'number') return { id: String(item), name: String(item), subtitle: '' }
+    const o = item as Record<string, unknown>
+    const id = val(o, 'id', 'Id', 'idGroup', 'IdGroup', 'idTeacher', 'IdTeacher', 'idAud', 'IdAud', 'value') || String(index)
+    const name = val(o, 'name', 'Name', 'group', 'Group', 'groupName', 'GroupName', 'teacher', 'Teacher', 'aud', 'Aud', 'title', 'Title') || id
+    const faculty = val(o, 'faculty', 'Faculty', 'facultyName', 'FacultyName')
+    const course = val(o, 'course', 'Course')
+    return { id, name, subtitle: [faculty, course && `${course} курс`].filter(Boolean).join(' · ') }
+  })
+}
+export async function fetchEntitySchedule(type: 'group'|'teacher'|'room', id: string, start: Date): Promise<Lesson[]> {
+  const query = type === 'group' ? 'idGroup' : type === 'teacher' ? 'idTeacher' : 'idAud'
+  const date = `${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,'0')}-${String(start.getDate()).padStart(2,'0')}`
+  const res = await authorized(`${BASE}/api/Rasp?${query}=${encodeURIComponent(id)}&sdate=${encodeURIComponent(date)}`)
+  if (res.status < 200 || res.status >= 300) throw new Error(`Ошибка загрузки расписания: HTTP ${res.status}`)
+  return parse(res.data)
+}
+
 async function authorized(url: string): Promise<HttpResponse> {
   let token = localStorage.getItem(TOKEN_KEY)
   if (!token && credentials) { await authenticate(credentials.login, credentials.password); token = localStorage.getItem(TOKEN_KEY) }
